@@ -1,162 +1,153 @@
-# sorana-client
+# Sorana for Python
 
-Asyncio client for [Sorana](https://github.com/drkr-io/sorana)'s `sorana.v1` agent protocol. Sorana is a real-time conversational voice engine. Your agent keeps its own reasoning, and Sorana handles the voice side: turn-taking, interruption, playback and speech providers.
+Connect an asyncio agent to Sorana, receive live transcripts, and stream replies while the engine handles speech, playback, and interruptions.
 
-The client behaves like the reference Go client ([sorana-client-go](https://github.com/drkr-io/sorana-client-go)). It provides:
+[Engine](https://github.com/drkr-io/sorana) · [Go client](https://github.com/drkr-io/sorana-client-go) · [Hermes plugin](https://github.com/drkr-io/sorana-hermes)
 
-- a connection over the daemon's Unix socket, or over mutual TLS to its remote listener;
-- Hello with feature negotiation, and HelloAck;
-- routing of the multiplexed stream to one handler per Session, in seq order;
-- `last_seq` resume after a dropped connection or a client restart, with pluggable persistence;
-- a Response writer that tracks code-point offsets;
-- a CallControl client (Attach, Detach, UpdateKeys);
-- an echo agent example.
+## Try a call
 
-## Install
+The [engine quickstart](https://github.com/drkr-io/sorana/blob/main/docs/quickstart.md) walks you through a scripted call without a microphone or paid speech providers. The Python client connects to a running Sorana daemon; it doesn't start one.
 
-Python 3.11 or newer.
+You'll need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Install from source; there's no PyPI release yet.
 
 ```sh
-uv pip install sorana-client
+git clone https://github.com/drkr-io/sorana-client-python.git
+cd sorana-client-python
+uv sync --locked
 ```
 
-Runtime dependencies are `grpcio==1.84.*` and `protobuf>=5.29,<6.34` (any protobuf from 5.29 through 6.33). The generated stubs are protobuf 5.29.0 gencode, which every runtime in that range accepts.
+With the daemon running on its default Unix socket, start the [echo agent](examples/echo.py):
 
-## Use
+```sh
+uv run python examples/echo.py --state echo-state.json --attach-fake
+```
+
+For a custom socket, add `--socket /path/to/agent.sock`. Attaching a fake call requires the daemon's fake transport and the `call-control` scope. Look for `connected` and `attached` in the JSON output. With a scripted fake speech recognizer, you'll see transcript events and the echo agent's response states. The example prints message payloads, including transcript text, so use synthetic data.
+
+To try resume, press Ctrl-C and restart within the daemon's grace period (30 seconds by default). Keep the same state file and socket, but **omit `--attach-fake`** so you don't start a second call:
+
+```sh
+uv run python examples/echo.py --state echo-state.json
+```
+
+## Add Sorana to your agent
+
+From your own uv project, add the Git source directly:
+
+```sh
+uv add 'sorana-client @ git+https://github.com/drkr-io/sorana-client-python.git'
+```
+
+The distribution is `sorana-client`; import it as `sorana_client`. It includes the `sorana.v1` protocol types and depends on `grpcio==1.84.*` and `protobuf>=5.29,<6.34`. You don't need Go or a Protobuf compiler to use it.
+
+Save this as `agent.py` and run `uv run python agent.py` **instead of** the echo agent. It waits for calls and repeats only committed transcripts, not interim guesses.
 
 ```python
 import asyncio
+
 import sorana_client
 from sorana_client import v1
 
 
 class Echo(sorana_client.SessionHandler):
-    async def on_transcript(self, t: v1.TurnTranscript) -> None:
-        if not t.committed:
-            return
-        async with self.session.response(turn_id=t.turn_id) as r:
-            for word in t.text.split():
-                await r.write(word + " ")  # offsets are tracked for you
+    async def on_transcript(self, turn: v1.TurnTranscript) -> None:
+        if turn.committed and turn.text:
+            await self.session.say(turn.text, turn_id=turn.turn_id)
 
 
 async def main() -> None:
-    channel = sorana_client.unix_channel()  # $XDG_RUNTIME_DIR/sorana/agent.sock
-    store = sorana_client.FileStore("echo-state.json")
-    async with channel, sorana_client.Client(channel, Echo, store=store) as client:
-        await client.wait_connected()
-        await asyncio.Event().wait()
+    async with sorana_client.unix_channel() as channel:
+        client = sorana_client.Client(channel, Echo)
+        await client.run()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-### Connecting
+### Stream a reply
 
-- **`unix_channel(path=None)`** connects over the daemon's agent socket. The daemon identifies you by your UID. The default path is `$XDG_RUNTIME_DIR/sorana/agent.sock` on Linux and `~/.sorana/run/agent.sock` on macOS.
-- **`mtls_channel(address, ca_file=, cert_file=, key_file=, server_name=None)`** connects to the daemon's TLS 1.3 remote listener. The daemon identifies you by the exact URI SAN of your client certificate.
-
-Both channels send keepalive pings every 20 s. The daemon accepts client pings at intervals of 10 s or more.
-
-### Sessions and handlers
-
-`Client(channel, handler_factory, store=..., on_event=...)` opens `Agent.Connect`. It sends Hello with the `resume` and `call.dial` features, waits for HelloAck, then routes each engine message by `session_id`:
-
-- **Session messages.** For every Session the client builds one handler with `handler_factory(session)`, usually your `SessionHandler` subclass. Each Session's messages reach its handler one at a time and in seq order. Different Sessions run concurrently.
-- **Hooks.** `SessionHandler.on_message` dispatches to typed hooks such as `on_started`, `on_transcript`, `on_response_state`, `on_delivery_report` and `on_error`. It ignores payloads it does not know, as the protocol requires.
-- **Lifecycle.** `on_resume` runs when the Session is resumed on a new connection. `on_end` runs once the Session reports state `ending` or a session-gone error.
-- **Daemon-wide messages.** Messages with an empty `session_id`, such as `provider.health`, go to `on_event`. `engine.health` and `provider.health` also go to the `on_engine_health` and `on_provider_health` callbacks, if you pass them to `Client`.
-
-A `Session` sends requests on behalf of its call: `response(...)`, `say(text)`, `accept()`, `reject()`, `hangup()`, `set_language()`, `hold()`, `release()`, `pause()`, `resume_playback()`, `stop()`, `react()`, `reaction_policy()`. For anything else, `send(payload)` wraps any `AgentMessage` payload. While the client is disconnected, sends raise `NotConnectedError`. The engine has already cancelled any Response whose text was not done, so there is nothing to retry. Act on the replayed `response.state` instead.
-
-### Outbound calls
-
-When the daemon has Matrix configured, it offers the `call.dial` feature, and `client.dial(...)` places a call:
+Use `say()` when you already have the full reply. For incremental output, pass each text chunk to a `ResponseWriter` as it arrives:
 
 ```python
-dial = await client.dial(matrix_user="@alice:example.org", language="en")
-if dial.ringing:
-    answered = await dial.wait()  # a Session, or the reason the ringing ended
-    if isinstance(answered, sorana_client.Session):
-        ...  # its handler got session.started as usual; answered.dial is this Dial
-else:
-    print(sorana_client.v1.CallDialOutcome.Name(dial.outcome), dial.result.message)
+from collections.abc import AsyncIterable
+
+
+async def reply(session: sorana_client.Session, turn_id: str, chunks: AsyncIterable[str]) -> None:
+    async with session.response(turn_id=turn_id) as response:
+        async for chunk in chunks:
+            await response.write(chunk)
 ```
 
-- **Destination.** Pass exactly one of `matrix_user` (reached through the existing direct room) or `matrix_room` (an allow-listed room).
-- **Result.** `dial()` returns once the engine answers with `call.dial_result`. Its outcome is `RINGING`, `REFUSED`, `ALREADY_IN_CALL` or `ERROR`.
-- **Ringing.** `wait()` returns the Session when the callee answers. Otherwise it returns the `SessionStateReason` the ringing ended with: `RING_TIMEOUT`, `CALL_DECLINED`, `AGENT_HANGUP`, `CALL_ENDED` or `MEMBERSHIP_EXPIRED`. `dial.hangup()` stops the ringing.
-- **Retries.** If the connection drops before the result arrives, `dial()` raises `NotConnectedError`. Retry with the same `idempotency_key`: the engine answers a known key with the first dial's result and places no second call. A ringing call is kept across reconnects.
+The writer sends `response.start` on entry, `response.done` on success, and `response.cancel` if the block raises. `done` means the text is complete, not that the caller heard it. Use `on_response_state` and `on_delivery_report` to track playback.
 
-### Resume
+- `session.response()` also accepts `response_id`, `priority`, `ttl_ms`, and `filler`. The client generates an ID if you omit it.
+- `write(text, expressions=())` tracks offsets in Unicode code points, like Python's `len(str)`. Expression offsets are relative to the current chunk. Include spaces where you want them.
+- While the writer is open, `resend(offset)` resends text from that offset without repeating expressions. The engine ignores text it already has.
 
-The client saves a Session's `seq` after its handler returns for that message. When the stream drops (status UNAVAILABLE and similar), the client reconnects with backoff and resumes every live Session from its last processed seq. The daemon replays what came after that seq, then sends new messages. Replayed messages that the client still holds are dropped, so within one process each message reaches the handler once.
+**Keep handlers short.** Each call gets its own `SessionHandler`. Calls run concurrently, but a handler processes its messages one at a time in sequence order. Awaiting a slow model inside `on_transcript` delays interruption events for that call. The [echo example](examples/echo.py) shows how to track background reply tasks, cancel them in `on_end`, and distinguish revisions of a reopened turn.
 
-- **Persistence.** `FileStore(path)` keeps the last seqs in a JSON file that is rewritten atomically. A restarted client therefore resumes the Sessions of the previous process, as long as it comes back within the daemon's Grace window (30 s by default).
-- **Delivery guarantee.** Delivery across a restart is at least once: a message whose handler finished just before a crash can arrive again.
-- **Default store.** `MemoryStore`, the default, resumes across reconnects only.
-- **Custom stores.** Implement `SeqStore` to keep the seqs elsewhere.
-- **Failed resume.** If the daemon cannot resume a Session, the handler gets `session.error` with `RESUME_REJECTED` or `SESSION_UNKNOWN`, then `on_end`.
-- **Replaced connection.** A newer connection of the same Principal replaces this one. `run()` then raises `ReplacedError` instead of fighting over the Sessions.
+## Connections and events
 
-### Responses
+Choose a channel inside your event loop:
 
-`session.response(response_id=None, turn_id="", priority=..., ttl_ms=0, filler=False)` returns a `ResponseWriter`:
+| Channel | Configuration |
+| --- | --- |
+| `unix_channel(path=None)` | The daemon checks your UID. Defaults to `$XDG_RUNTIME_DIR/sorana/agent.sock` on Linux and `~/.sorana/run/agent.sock` on macOS. Pass a path explicitly if `XDG_RUNTIME_DIR` isn't set on Linux. |
+| `mtls_channel(address, ca_file=…, cert_file=…, key_file=…, server_name=None)` | Use `host:port` and PEM files for the daemon CA, client certificate chain, and private key. The TLS 1.3 listener identifies you by the client certificate's URI SAN. Set `server_name` if the daemon certificate names a different host. |
 
-- **Start and finish.** Used as `async with`, it sends `response.start` on entry. On exit it sends `response.done`, or `response.cancel` if the block raised.
-- **Offsets.** `write(text, expressions=())` sends one `response.delta` at the current offset. Offsets count Unicode code points, the same as `len()` on a Python `str`, so emoji and other non-BMP characters are counted correctly. Expression offsets are relative to the start of that `text`.
-- **Resending.** `resend(offset)` sends the written text from `offset` on again. Use it after a `TEXT_LIMIT` rejection, for example. The engine ignores text it already has.
+Both channels use a 20-second keepalive interval. `Client` opens one bidirectional `Agent.Connect` stream for all calls. The initial `Hello` advertises `resume` and `call.dial`; `client.features` contains the features both sides agreed on after `HelloAck`.
 
-### CallControl
+Use `await client.run()` to serve in the foreground. To perform other work on the same connection, use `async with sorana_client.Client(channel, Echo) as client:` and `await client.wait_connected()` inside the block before sending requests.
+
+- **Per call:** `on_message` dispatches to [typed hooks](src/sorana_client/session.py) such as `on_started`, `on_transcript`, and `on_error`. If you override it for logging, call `await super().on_message(msg)` to keep dispatch working. Unknown payloads are ignored.
+- **Call controls:** `self.session` provides `accept()`, `reject()`, `hangup()`, `set_language()`, `hold()`, `release()`, `pause()`, `resume_playback()`, `stop()`, `react()`, and `reaction_policy()`. Use `send(payload)` for other `AgentMessage` payloads from `sorana_client.v1`.
+- **Daemon events:** Pass `on_event` to `Client` for messages without a session ID. Health events also reach `on_engine_health` and `on_provider_health` if supplied.
+
+## Disconnects and restarts
+
+On a transient failure, the client reconnects with backoff and requests events after the last processed sequence number for each live session. It drops replayed messages already queued in the same process. `on_resume` runs before replay; if the engine rejects resume, expect `on_error` with `RESUME_REJECTED` or `SESSION_UNKNOWN`, then `on_end`.
+
+The default `MemoryStore` covers reconnects. For process restarts, pass `store=sorana_client.FileStore("agent-state.json")` to `Client`, or implement `SeqStore`. The file stores sequence numbers, not your conversation history or background tasks. The client updates the checkpoint after handling each message. A crash before that update can cause redelivery, so make external actions idempotent.
+
+Sends while disconnected raise `NotConnectedError`. The engine cancels responses whose text was incomplete; use replayed `response.state` events rather than retrying old text. A new connection with the same identity replaces the old one. The old client's `run()` raises `ReplacedError` instead of reconnecting.
+
+## Place a Matrix call
+
+When the daemon has Matrix configured, check for `call.dial` in `client.features`. Supply exactly one destination: `matrix_user` for an existing direct room or `matrix_room` for an allow-listed room.
 
 ```python
-calls = sorana_client.CallControl(channel)  # needs the call-control scope
-sid = await calls.attach(join_descriptor, metadata={"room": "..."})
-await calls.update_keys(sid, [v1.MediaKey(participant_identity="@a:b", index=0, key=key)])
-await calls.detach(sid)
+async def call(client: sorana_client.Client, user: str, request_id: str) -> None:
+    dial = await client.dial(matrix_user=user, language="en", idempotency_key=request_id)
+    if not dial.ringing:
+        print(v1.CallDialOutcome.Name(dial.outcome), dial.result.message)
+        return
+    result = await dial.wait()
+    if isinstance(result, sorana_client.Session):
+        print("Answered:", result.id)
+    else:
+        print(v1.SessionStateReason.Name(result))
 ```
 
-`fake_join()` builds a Join descriptor for the daemon's fake transport, for use in tests and demos.
+`dial()` returns the initial outcome: `RINGING`, `REFUSED`, `ALREADY_IN_CALL`, or `ERROR`. Only call `wait()` for a ringing call. It returns the session on answer or the reason ringing ended, such as a timeout or decline. The normal handler receives `session.started`; `session.dial` links back to the dial. Use `await dial.hangup()` to stop ringing or end an answered call.
 
-The protocol types are in `sorana_client.v1`, for example `v1.ResponseStart` and `v1.RESPONSE_STATE_KIND_COMPLETED`.
+Choose a unique request ID per call. If the connection drops before the initial result, retry with the **same** key after reconnecting. The engine remembers results for 10 minutes. A ringing call survives reconnects; `wait()` raises `DialLostError` if the engine no longer knows it.
 
-## Echo agent
+## Attach an existing call
 
-`examples/echo.py` echoes each committed Turn back word by word and prints every message it handles as a JSON line. Start a daemon with the fake providers, then:
+Use the separate `CallControl` service for transport integration. It requires the `call-control` scope and a connected agent. Media keys go through this service, not the conversation stream.
 
-```sh
-uv run python examples/echo.py --socket /path/to/agent.sock --state /tmp/echo.json --attach-fake
+```python
+calls = sorana_client.CallControl(channel)
+session_id = await calls.attach(join_descriptor, metadata={"room": room_id})
+await calls.update_keys(session_id, media_keys)
+await calls.detach(session_id)
 ```
 
-With `--attach-fake` the agent attaches a `fake://` call after connecting. If the daemon's fake ASR has a `script`, the call speaks it, and the agent echoes each line. Kill the agent and start it again with the same `--state`: it resumes the call, gets the messages it missed, and says it is back.
+`attach()` takes a `v1.JoinDescriptor` and passes metadata through to the agent. `update_keys()` replaces the key set with the supplied `v1.MediaKey` values. Detach when the call ends. For tests, `sorana_client.fake_join()` builds an unencrypted fake descriptor.
 
-## Development
+## Contributing
 
-The project uses [uv](https://docs.astral.sh/uv/).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for checks, integration tests, and stub regeneration. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-```sh
-uv sync
-uv run ruff check . && uv run ruff format --check .
-uv run pytest
-```
-
-The integration tests (`-m integration`) build the daemon from an engine checkout with `go build ./cmd/sorana`. They configure it with the fake providers and a scripted fake ASR. Then they run the echo agent through a conversation and a restart with resume, over the Unix socket, and run a conversation over mTLS. The engine checkout is `../sorana` by default; set `SORANA_ENGINE_DIR` to use another, or `SORANA_BIN` to use a daemon binary you have already built. The tests are skipped when Go or the checkout is missing.
-
-### Regenerating the stubs
-
-The stubs in `src/sorana_client/_gen` are generated with [buf](https://buf.build) from the engine's `proto/` directory, at the commit recorded in `ENGINE_COMMIT`. The engine has no release tag yet. They are never hand-copied or hand-edited. To regenerate them, you need Go (which runs buf) and uv:
-
-```sh
-scripts/generate.sh                        # engine clone at ../sorana
-ENGINE_GIT=/path/to/sorana/.git scripts/generate.sh
-```
-
-`buf.gen.yaml` runs local plugins only, so you need no BSR login or network access beyond package downloads:
-
-- **Messages and type stubs** come from the protoc bundled with `grpcio-tools==1.71.0`. Its output is protobuf 5.29.0 gencode, which is what keeps the `protobuf>=5.29` floor.
-- **gRPC stubs** come from `grpcio-tools==1.84.0`, matching the `grpcio==1.84.*` pin. A small wrapper, `scripts/protoc_gen_grpc_python.py`, runs it because grpcio-tools ships no plugin executable.
-
-To move to a newer engine revision, write its commit to `ENGINE_COMMIT` and rerun the script. If `ENGINE_COMMIT` says `pending`, the stubs were generated from the engine checkout's working tree, for a proto change that has not been committed yet. Replace `pending` with the commit once it lands.
-
-## License
-
-Apache-2.0. See `LICENSE`.
+[Apache License 2.0](LICENSE)
