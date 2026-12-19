@@ -1,0 +1,72 @@
+[project]
+name = "sorana-client"
+version = "0.1.0"
+description = "Asyncio client for the Sorana real-time voice engine's sorana.v1 agent protocol"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "The Sorana authors" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+# The stubs are protobuf 5.29.0 gencode (see buf.gen.yaml), which runs on
+# every runtime from 5.29 through 6.33. The gRPC stubs need grpcio 1.84.
+# "<6.34" is the PEP 440 spelling of "6.33.* or older": a wildcard is only
+# valid with == and !=.
+dependencies = [
+    "grpcio==1.84.*",
+    "protobuf>=5.29,<6.34",
+]
+
+[project.urls]
+Homepage = "https://github.com/drkr-io/sorana-client-python"
+Source = "https://github.com/drkr-io/sorana-client-python"
+Issues = "https://github.com/drkr-io/sorana-client-python/issues"
+
+[dependency-groups]
+dev = [
+    "cryptography>=44",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sorana_client"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "scripts", "buf.gen.yaml", "ENGINE_COMMIT", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: runs a sorana daemon built from the engine checkout"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["src/sorana_client/_gen"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "PT"]
+# timeout parameters are gRPC deadlines, passed through to the call.
+ignore = ["ASYNC109"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/sorana_client/v1.py" = ["F401"]
+# Tests poll for conditions and raise inside the context managers under test.
+"tests/*" = ["ASYNC110", "PT012"]

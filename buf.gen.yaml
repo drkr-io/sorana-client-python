@@ -1,0 +1,21 @@
+# Generates the sorana.v1 stubs into src/sorana_client/_gen. Run
+# scripts/generate.sh rather than buf directly: it picks the engine
+# revision from ENGINE_COMMIT and makes the imports package-relative.
+#
+# Messages come from the protoc bundled with grpcio-tools 1.71.0, whose
+# gencode is protobuf 5.29.0: it runs on every protobuf runtime from 5.29
+# through 6.33. The gRPC stubs come from grpcio-tools 1.84.0, matching
+# the grpcio==1.84.* runtime pin. Both run through uvx, so generating needs
+# uv and Go (for buf) but no global installs.
+version: v2
+plugins:
+  - protoc_builtin: python
+    protoc_path: ["uvx", "--quiet", "--from", "grpcio-tools==1.71.0", "python", "-m", "grpc_tools.protoc"]
+    out: src/sorana_client/_gen
+  - protoc_builtin: pyi
+    protoc_path: ["uvx", "--quiet", "--from", "grpcio-tools==1.71.0", "python", "-m", "grpc_tools.protoc"]
+    out: src/sorana_client/_gen
+  # grpcio-tools has no plugin executable; the wrapper runs its built-in
+  # grpc_python generator.
+  - local: ["uvx", "--quiet", "--from", "grpcio-tools==1.84.0", "python", "scripts/protoc_gen_grpc_python.py"]
+    out: src/sorana_client/_gen
