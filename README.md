@@ -38,7 +38,7 @@ From your own uv project, add the Git source directly:
 uv add 'sorana-client @ git+https://github.com/drkr-io/sorana-client-python.git'
 ```
 
-The distribution is `sorana-client`; import it as `sorana_client`. It includes the `sorana.v1` protocol types and depends on `grpcio==1.84.*` and `protobuf>=5.29,<6.34`. You don't need Go or a Protobuf compiler to use it.
+The distribution is `sorana-client`; import it as `sorana_client`. It includes the `sorana.v1` protocol types and depends on `grpcio>=1.84,<1.87` and `protobuf>=5.29,<6.34`. You don't need Go or a Protobuf compiler to use it.
 
 Save this as `agent.py` and run `uv run python agent.py` **instead of** the echo agent. It waits for calls and repeats only committed transcripts, not interim guesses.
 

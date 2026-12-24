@@ -18,11 +18,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 # The stubs are protobuf 5.29.0 gencode (see buf.gen.yaml), which runs on
-# every runtime from 5.29 through 6.33. The gRPC stubs need grpcio 1.84.
+# every runtime from 5.29 through 6.33. The gRPC stubs need grpcio 1.84 or
+# newer; the range covers the versions Hermes releases pin (1.84 and 1.86).
 # "<6.34" is the PEP 440 spelling of "6.33.* or older": a wildcard is only
 # valid with == and !=.
 dependencies = [
-    "grpcio==1.84.*",
+    "grpcio>=1.84,<1.87",
     "protobuf>=5.29,<6.34",
 ]
 
